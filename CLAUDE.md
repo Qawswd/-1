@@ -1,6 +1,6 @@
 # PIXEL TRADING FLOOR — Claude Code 안내
 
-AI 에이전트들이 시장 데이터를 분석·토론해 매매 판정을 내리고, 가상 장부와 **바이낸스 선물 데모 계좌**에 주문까지 내는 Node 서버다. 운영 환경은 AWS Lightsail 우분투 + 텔레그램, 조작은 휴대폰 Termux.
+AI 에이전트들이 시장 데이터를 분석·토론해 매매 판정을 내리고, 가상 장부와 **바이낸스 선물 데모 계좌**에 주문까지 내는 Node 서버다. 운영 환경은 AWS Lightsail 우분투 + 텔레그램, 조작은 휴대폰 Termux였다 — **2026-12-08 대표님이 서버를 지웠다(요금).** 지금 판은 TQQQ 매달 적립(토스, 대표님 직접 · docs/08 맨 위)뿐이라 운영 서버가 없다. 시세가 필요한 백테스트는 클라우드 환경 'trading-floor'(query1.finance.yahoo.com 허용)에서 돌린다.
 경영 판단·단계·철칙은 `docs/00-CEO-PLAN.md`, 1차 실패 원인은 `docs/03-POSTMORTEM.md`.
 
 ## 실행
