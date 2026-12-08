@@ -213,3 +213,57 @@ test('dcaOnDay · irregularPlan: 도중 가장 빠졌을 때(원 · %)', () => {
   const ir = L.irregularPlan(ps, { from: 0, schedule: [100], extra: 0, extrasPerMonth: 0, day: 1 });
   assert.equal(ir.worst, -50);
 });
+
+test('midtermPlan: 중간선거 해 5/15 전부 팔고(세금) 12/11 다시 · 사기만 쉬기 · 안 팔기', () => {
+  // 2022(중간선거 해) 매달 11 · 15일, 5/15 까지 100 → 5/15 120 → 6월부터 60 · 2023-01-11 60
+  const ps = [];
+  for (let m = 0; m < 12; m++) for (const d of [11, 15]) {
+    const t = Date.UTC(2022, m, d);
+    const c = t < Date.UTC(2022, 4, 15) ? 100 : t === Date.UTC(2022, 4, 15) ? 120 : 60;
+    ps.push({ t, c });
+  }
+  ps.push({ t: Date.UTC(2023, 0, 11), c: 60 });
+  const o = { from: 0, monthly: 100, deduct: 0, taxRate: 0.22 };
+  const A = L.midtermPlan(ps, { ...o, mode: 'hold' });
+  const B = L.midtermPlan(ps, { ...o, mode: 'sell' });
+  const C = L.midtermPlan(ps, { ...o, mode: 'pause' });
+  assert.equal(A.invested, 1300);
+  assert.ok(Math.abs(A.value - 1100) < 1e-9, '1 ~ 5월 100 에 5주 · 6월 ~ 다음 1월 60 에 8번 → 18.33주 × 60');
+  // B: 5주를 5/15 120 에 팔아 이익 100 · 세금 22 → 578 + 6 ~ 11월 600 + 12월 100 = 1278 을 12/11 60 에 · 1월 100 더
+  assert.equal(B.sales, 1);
+  assert.ok(Math.abs(B.paid - 22) < 1e-9);
+  assert.ok(Math.abs(B.value - 1378) < 1e-9);
+  assert.ok(Math.abs(B.afterTax - 1378) < 1e-9, '다시 산 뒤로는 이익 0 — 끝 세금 없음');
+  assert.ok(Math.abs(C.value - 1100) < 1e-9, '안 팔고 6 ~ 11월 돈을 12/11 에 한꺼번에(값이 같아 A 와 같다)');
+  assert.equal(C.sales, 0);
+  assert.equal(A.afterTax, A.value, '손실이면 세금 없음');
+  assert.equal(L.isMidterm(2026), true);
+  assert.equal(L.isMidterm(2027), false);
+  const w = L.midtermWindows(ps, ps);
+  assert.equal(w.length, 1);
+  assert.equal(w[0].y, 2022);
+  assert.ok(Math.abs(w[0].idx - (60 / 120 - 1)) < 1e-12);
+});
+
+test('midtermCompare: 지수 · QQQ 줄과 읽는 법 · 데이터 없으면 안내', () => {
+  const bars = [];
+  let c = 100;
+  for (let k = 0, t = Date.parse('1995-01-03'); k < 9000; t += 86400000) {
+    const wd = new Date(t).getUTCDay();
+    if (wd === 0 || wd === 6) continue;
+    c *= 1 + Math.sin(k / 60) * 0.01 + 0.0003;
+    bars.push({ t, o: c, h: c, l: c, c });
+    k++;
+  }
+  const lines = [];
+  const out = L.midtermCompare({ series: [['나스닥 종합 ^IXIC', null], ['QQQ', bars]], log: (x) => lines.push(x) });
+  const text = lines.join('\n');
+  assert.match(text, /\[나스닥 종합 \^IXIC\] 일봉 없음/);
+  assert.match(text, /1998 {2}지수 [+−][\d.]+% · 3배 [+−][\d.]+%/);
+  assert.match(text, /3배가 마이너스였던 해 \d+\/\d+ · 앞 절반/);
+  assert.match(text, /B 5월 팔고 12월 다시: 중간 [\d.]+배.*세금 뒤 중간 [\d.]+배.*도중 낸 세금 중간/);
+  assert.match(text, /세금 뒤 A 보다 나았던 경우 — B \d+\/\d+ · C \d+\/\d+/);
+  assert.match(text, /읽는 법\(docs\/07 에 먼저 정함\)/);
+  assert.doesNotMatch(text, /NaN|undefined/);
+  assert.ok(out.QQQ.res.length > 100);
+});

@@ -8,6 +8,7 @@
 // 견주는 것: A TQQQ 적립 · B TQQQ 적립 + 하락장 두 배 · C QQQ 적립(레버리지 없음) · D QQQ 적립 + 하락장 두 배.
 // 보는 것: 넣은 돈 대비 끝 금액(배수) · 넣은 돈 대비 가장 나빴던 때(계좌 ÷ 그때까지 넣은 돈의 최저) · 계좌 고점 대비 최대 하락.
 // 시작한 달마다 10년(--years) 굴린 모든 경우의 최악 · 중간 + 정해 둔 세 구간(2000-01 · 2010-02 · 2021-11 시작 → 지금).
+// --midterm [--monthly 250000]: 중간선거 해 5/15 팔고 12/11 다시(대표님 안) vs 안 팔기 vs 사기만 쉬기 — 세금 포함 · 데이터 fetch-stocks.js --from 1950 ^IXIC · 아래 midtermCompare
 // --irregular [--monthly 250000]: 들쭉날쭉 넣기(40 · 50 · 20 · 70 · 10 · 25만 + 가끔 5만) vs ① 같은 총액 매달 똑같이 ② 기본(25만)만 — 아래 irregularCompare
 // --buyday [--monthly 250000]: 며칠에 살까(1 · 5 · 10 · 11 · 15 · 20 · 25일) — 아래 buyDayCompare
 // --thresholds [--monthly 250000] [--boost 400000]: 하락장 기준(TQQQ 산 뒤 고점 −20 ~ −70%) 고르기 — 아래 thresholdCompare
@@ -531,6 +532,138 @@ function irregularCompare({ qqq, costAnnual = 0.05, years = 10, log, schedule, e
   return { rs, diff, ts };
 }
 
+// --midterm(2026-12-08 대표님 '나스닥은 중간선거 해마다 흔들렸다 — 이번도. 중간선거 해 5월 중순에 익절하고 12월까지 쉬었다가 다시 사자'):
+//   A 지금 판(안 팔기 · 매달 11일) · B 대표님 안(중간선거 해 = 4로 나눠 2 남는 해 · 5월 15일 뒤 첫 거래일에 전부 팔고 · 12월 11일 뒤 첫 거래일에 모아 둔 돈 전부로 다시 · 쉬는 동안 월급은 현금으로 모은다)
+//   C 덜 센 안(안 팔고 같은 기간 사기만 쉬었다가 12월 11일에 한꺼번에). 날짜는 하나만 미리 정했다(5/15 · 12/11) — 날짜를 이리저리 바꿔 가장 좋은 걸 고르지 않는다.
+//   세금: 해외 주식 양도세 — 한 해 이익(손실과 합쳐서)에서 250만 원 빼고 22%. B 는 팔 때마다, 셋 다 끝에 다 판다고 치고 '세금 뒤'를 같이 본다.
+//   데이터: 나스닥 종합(^IXIC 1971~ · 배당 없는 지수라 셋 모두 조금 낮게 나온다)으로 중간선거 13번 + QQQ(1999~). 하루 3배 − 연 5% 로 만든 가짜 TQQQ(횡보 깎임 포함).
+const isMidterm = (y) => y % 4 === 2;
+const mdOf = (d) => (d.getUTCMonth() + 1) * 100 + d.getUTCDate();
+
+function midtermPlan(prices, { from, to = Infinity, monthly = 250000, mode = 'hold', sellMD = 515, buyMD = 1211, day = 11, taxRate = 0.22, deduct = 2500000 } = {}) {
+  let units = 0;
+  let cash = 0;
+  let invested = 0;
+  let basis = 0;
+  let value = 0;
+  let worst = 0;
+  let paid = 0;
+  let lastMonth = null;
+  let soldYear = null;
+  let lastY = null;
+  let sales = 0;
+  const yearGain = new Map();
+  const yearTax = new Map();
+  // 그해 이익을 더하고, 그해 세금이 얼마 더(또는 덜) 나오는지
+  const realize = (y, gain) => {
+    const g = (yearGain.get(y) || 0) + gain;
+    yearGain.set(y, g);
+    const due = Math.max(0, g - deduct) * taxRate;
+    const t = due - (yearTax.get(y) || 0);
+    yearTax.set(y, due);
+    return t;
+  };
+  for (const p of prices) {
+    if (p.t < from || p.t > to || !(p.c > 0)) continue;
+    const d = new Date(p.t);
+    const y = d.getUTCFullYear();
+    const md = mdOf(d);
+    lastY = y;
+    const out = mode !== 'hold' && isMidterm(y) && md >= sellMD && md < buyMD;
+    if (mode === 'sell' && out && soldYear !== y) {
+      soldYear = y;
+      if (units > 0) {
+        const proceeds = units * p.c;
+        const t = realize(y, proceeds - basis);
+        cash += proceeds - t;
+        paid += t;
+        units = 0;
+        basis = 0;
+        sales += 1;
+      }
+    }
+    const ym = y * 100 + d.getUTCMonth();
+    if (lastMonth !== ym && d.getUTCDate() >= day) {
+      lastMonth = ym;
+      cash += monthly;
+      invested += monthly;
+    }
+    if (!out && cash > 0) {
+      units += cash / p.c;
+      basis += cash;
+      cash = 0;
+    }
+    value = units * p.c + cash;
+    if (invested > 0) worst = Math.min(worst, value - invested);
+  }
+  const endTax = units > 0 && lastY != null ? realize(lastY, value - cash - basis) : 0; // 끝에 다 판다면
+  const afterTax = value - endTax;
+  return { invested, value, afterTax, multiple: invested > 0 ? value / invested : null, afterTaxMultiple: invested > 0 ? afterTax / invested : null, paid, worst, sales };
+}
+
+// 중간선거 해마다 5/15 → 12/11(B 가 쉬는 동안) 지수 · 가짜 3배 수익
+function midtermWindows(bars, lev, { sellMD = 515, buyMD = 1211 } = {}) {
+  const at = (xs, y, md) => xs.find((b) => new Date(b.t).getUTCFullYear() === y && mdOf(new Date(b.t)) >= md);
+  const years = [...new Set(bars.map((b) => new Date(b.t).getUTCFullYear()))].filter(isMidterm);
+  const rows = [];
+  for (const y of years) {
+    const a = at(bars, y, sellMD);
+    if (!a || a.t < bars[0].t + 30 * DAY) continue;
+    const b = at(bars, y, buyMD) || null;
+    const last = b || bars[bars.length - 1];
+    if (new Date(last.t).getUTCFullYear() !== y || last.t <= a.t) continue;
+    const la = lev.find((x) => x.t === a.t);
+    const lb = lev.find((x) => x.t === last.t);
+    rows.push({ y, done: !!b, idx: last.c / a.c - 1, lev: la && lb && la.c > 0 ? lb.c / la.c - 1 : null, toT: last.t });
+  }
+  return rows;
+}
+
+function midtermCompare({ series, costAnnual = 0.05, years = 10, monthly = 250000, log }) {
+  const pct = (x) => (x == null ? '-' : `${x >= 0 ? '+' : '−'}${Math.abs(x * 100).toFixed(1)}%`);
+  log(`\n■ 중간선거 해 쉬기 — 대표님 안(2026-12-08): 중간선거 해(4년마다 — … · 2018 · 2022 · 2026) 5월 15일에 TQQQ 전부 팔고 12월 11일에 다시 · 매달 11일 ${man(monthly)} 원 · 세금 = 한 해 이익 − 250만 원의 22%`);
+  const out = {};
+  for (const [label, bars] of series) {
+    if (!bars || bars.length < 400) {
+      log(`  [${label}] 일봉 없음 — node server/backtest/fetch-stocks.js --from 1950 ^IXIC`);
+      continue;
+    }
+    const lev = synthLeveraged(bars, { costAnnual });
+    const rows = midtermWindows(bars, lev);
+    log(`\n  [${label} ${ymd(bars[0].t).slice(0, 4)}~ · 가짜 3배] 중간선거 해 5/15 → 12/11 (B 가 쉬는 동안 — 마이너스면 B 가 피한 것 · 플러스면 놓친 것)`);
+    for (const r of rows) log(`    ${r.y}${r.done ? '' : `(진행 중 · ${ymd(r.toT)} 까지)`}  지수 ${pct(r.idx)} · 3배 ${pct(r.lev)}`);
+    const done = rows.filter((r) => r.done);
+    const neg = (xs) => xs.filter((r) => r.lev < 0).length;
+    const half = Math.ceil(done.length / 2);
+    const h1 = done.slice(0, half);
+    const h2 = done.slice(half);
+    log(`    3배가 마이너스였던 해 ${neg(done)}/${done.length}` + (h1.length && h2.length ? ` · 앞 절반(${h1[0].y}~${h1[h1.length - 1].y}) ${neg(h1)}/${h1.length} · 뒤 절반(${h2[0].y}~${h2[h2.length - 1].y}) ${neg(h2)}/${h2.length}` : '') + ` · 3배 중간 ${pct(quantile(done.map((r) => r.lev), 0.5))}`);
+    const start0 = bars[Math.min(bars.length - 1, 200)].t;
+    const end = bars[bars.length - 1].t;
+    const starts = [];
+    for (let t = start0; t + years * 365.25 * DAY <= end; ) {
+      starts.push(t);
+      const d = new Date(t);
+      t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+    }
+    const res = starts.map((from) => {
+      const to = from + years * 365.25 * DAY;
+      return { A: midtermPlan(lev, { from, to, monthly, mode: 'hold' }), B: midtermPlan(lev, { from, to, monthly, mode: 'sell' }), C: midtermPlan(lev, { from, to, monthly, mode: 'pause' }) };
+    });
+    const q3 = (xs) => `중간 ${p1(quantile(xs, 0.5))}배 · 10% ${p1(quantile(xs, 0.1))}배 · 최악 ${p1(Math.min(...xs))}배`;
+    log(`  [시작한 달마다 ${years}년 — ${starts.length}가지 · 넣은 돈 대비] 세금 전 / 세금 뒤(끝에 다 팔았다면)`);
+    for (const [k, name] of [['A', 'A 지금 판(안 팔기)'], ['B', 'B 5월 팔고 12월 다시'], ['C', 'C 안 팔고 사기만 쉬기']]) {
+      const xs = res.map((r) => r[k]);
+      log(`    ${name}: ${q3(xs.map((x) => x.multiple))} / 세금 뒤 ${q3(xs.map((x) => x.afterTaxMultiple))} · 도중 가장 빠졌을 때 중간 ${man(quantile(xs.map((x) => x.worst), 0.5))} · 최악 ${man(Math.min(...xs.map((x) => x.worst)))}` + (k === 'B' ? ` · 도중 낸 세금 중간 ${man(quantile(xs.map((x) => x.paid), 0.5))}` : ''));
+    }
+    const beat = (k) => res.filter((r) => r[k].afterTaxMultiple > r.A.afterTaxMultiple).length;
+    log(`    세금 뒤 A 보다 나았던 경우 — B ${beat('B')}/${res.length} · C ${beat('C')}/${res.length}`);
+    out[label] = { rows, res };
+  }
+  log('\n  읽는 법(docs/07 에 먼저 정함): B(또는 C)가 ① 나스닥 1971~ 10년에서 세금 뒤 중간 · 10% 둘 다 A 보다 높고 ② 5/15 → 12/11 3배가 마이너스인 해가 3분의 2 이상 · 앞 절반 · 뒤 절반 각각 절반 넘게 ③ QQQ 1999~ 로도 ①과 같은 방향일 때만 바꾼다. 아니면 지금 판(안 팔기).');
+  return out;
+}
+
 function main() {
   const argv = process.argv.slice(2);
   const arg = (k, d) => (argv.indexOf(k) >= 0 ? argv[argv.indexOf(k) + 1] : d);
@@ -538,6 +671,7 @@ function main() {
   const qqq = load(dir, 'QQQ');
   if (!qqq || qqq.length < 400) return console.log('QQQ 일봉 없음 — 먼저 node server/backtest/fetch-stocks.js --from 1995 QQQ TQQQ');
   const log = (s = '') => console.log(s);
+  if (argv.includes('--midterm')) return midtermCompare({ series: [['나스닥 종합 ^IXIC', load(dir, '^IXIC')], ['QQQ', qqq]], costAnnual: Number(arg('--cost', 5)) / 100, years: Number(arg('--years', 10)), monthly: Number(arg('--monthly', 250000)), log });
   if (argv.includes('--irregular')) return irregularCompare({ qqq, costAnnual: Number(arg('--cost', 5)) / 100, years: Number(arg('--years', 10)), base: Number(arg('--monthly', 250000)), log });
   if (argv.includes('--buyday')) return buyDayCompare({ qqq, costAnnual: Number(arg('--cost', 5)) / 100, monthly: Number(arg('--monthly', 250000)), years: Number(arg('--years', 10)), log });
   if (argv.includes('--thresholds')) return thresholdCompare({ qqq, costAnnual: Number(arg('--cost', 5)) / 100, base: Number(arg('--monthly', 250000)), boost: Number(arg('--boost', 400000)), years: Number(arg('--years', 10)), log });
@@ -551,4 +685,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { irregularPlan, irregularCompare, dcaOnDay, buyDayCompare, synthLeveraged, dca, cagr, maxDrawdown, run, incomePlan, incomeCompare, boostPlan, belowPeak, boostCompare, thresholdCompare, THRESHOLDS };
+module.exports = { midtermPlan, midtermWindows, midtermCompare, isMidterm, irregularPlan, irregularCompare, dcaOnDay, buyDayCompare, synthLeveraged, dca, cagr, maxDrawdown, run, incomePlan, incomeCompare, boostPlan, belowPeak, boostCompare, thresholdCompare, THRESHOLDS };
